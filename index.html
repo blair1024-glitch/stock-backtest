@@ -240,6 +240,7 @@
     <label class="opt"><input type="checkbox" id="optNhi"> 扣二代健保 2.11%（單筆 ≥ <input id="nhiThreshold" class="num" value="20,000" style="width:70px;padding:2px 6px;font-size:12px;background:var(--card);border:1px solid var(--rule-soft);border-radius:5px"> 元）</label>
     <label class="opt"><input type="checkbox" id="optWhole"> 只買整股（不買零股）</label>
     <label class="opt"><input type="checkbox" id="optFee"> 計手續費 0.1425%（賣出另計證交稅 0.3%）</label>
+    <label class="opt"><input type="checkbox" id="optSplit" checked> 自動偵測並還原股票分拆</label>
     <label class="opt"><input type="checkbox" id="optProxy"> 一開始就走公開 CORS 代理</label>
   </div>
   <div class="actions">
@@ -524,6 +525,8 @@ const STOCKS = [
   ['00892','富邦台灣半導體'], ['00850','元大臺灣ESG永續'], ['00692','富邦公司治理'],
   ['00646','元大S&P500'], ['00662','富邦NASDAQ'], ['00757','統一FANG+'],
   ['00679B','元大美債20年'], ['00687B','國泰20年美債'],
+  ['0051','元大中型100'], ['0052','富邦科技'], ['0053','元大電子'],
+  ['00631L','元大台灣50正2'], ['00632R','元大台灣50反1'], ['00885','富邦越南'],
   // 台股權值與常見個股
   ['2330','台積電'], ['2317','鴻海'], ['2454','聯發科'], ['2308','台達電'], ['2382','廣達'],
   ['2412','中華電'], ['3045','台灣大'], ['4904','遠傳'],
@@ -793,7 +796,7 @@ function simulate(series, divs, splits, opts){
   for(let i = o.start; i <= o.end; i++){
     const t = series[i].t, p = series[i].c;
 
-    // 1) 分割：股數等比例調整，價格本身已反映
+    // 1) 分拆：股數等比例調整（傳進來的是從價格斷層偵測出來的，不是資料源給的）
     for(const sp of (splitOn.get(t) || [])) shares *= sp.ratio;
 
     // 2) 除權息日：配股直接進股數，配息先掛應收
@@ -847,6 +850,35 @@ function simulate(series, divs, splits, opts){
 
   return {value, cost, shares, cash, invested, divTotal, divTax, divRows: rows,
           start: o.start, end: o.end, endValue: value[o.end]};
+}
+
+/**
+ * 從價格序列本身找分拆。
+ * 各家資料源對「要不要先還原分拆」的慣例不同（Yahoo 的 close 已經還原、
+ * 交易所原始收盤價沒有），信誰都會錯，所以一律看價格自己有沒有斷層：
+ * 單日變動達 1.9 倍以上、且比例貼近常見的分拆倍數，才判定為分拆。
+ * 已經還原過的序列不會有斷層，跑這個偵測也不會抓到東西，因此對兩種來源都安全。
+ */
+const SPLIT_RATIOS = [2, 3, 4, 5, 6, 8, 10, 20];
+function detectSplits(series, divs){
+  const out = [];
+  const exDates = new Set((divs || []).map(d => d.ex));   // 大額除息不要被當成分拆
+  for(let i = 1; i < series.length; i++){
+    const prev = series[i-1].c, cur = series[i].c;
+    if(!(prev > 0 && cur > 0) || exDates.has(series[i].t)) continue;
+    const down = prev / cur, up = cur / prev;
+    const r = Math.max(down, up);
+    if(r < 1.9) continue;
+    const nice = SPLIT_RATIOS.find(n => Math.abs(r/n - 1) < 0.03);
+    if(!nice) continue;
+    out.push({d: series[i].t, ratio: down > up ? nice : 1/nice});
+  }
+  return out;
+}
+function splitLabel(sp){
+  return sp.ratio >= 1
+    ? `${sp.d}：1 股 → ${(+sp.ratio.toFixed(2))} 股`
+    : `${sp.d}：${(+(1/sp.ratio).toFixed(2))} 股 → 1 股`;
 }
 
 /** 內部報酬率：一次投入時等同 CAGR，定期定額才看得出差別 */
@@ -932,7 +964,8 @@ function readOpts(){
     nhi: $('#optNhi').checked,
     nhiThreshold: parseNum($('#nhiThreshold').value) || 20000,
     fractional: !$('#optWhole').checked,
-    fee: $('#optFee').checked
+    fee: $('#optFee').checked,
+    autoSplit: $('#optSplit').checked
   };
 }
 function setMsg(text, isErr){
@@ -971,17 +1004,24 @@ function runBacktest(){
     S.divNote = '沒抓到除權息資料，這條線其實是「不含息」，配息的部分沒有計入。';
   }
 
-  S.lump = simulate(priceSeries, divs, S.splits, Object.assign({}, o, {start, end, dcaMonths:0}));
+  // 分拆：看價格自己有沒有斷層，不看資料源給的事件（各家還原慣例不一）
+  const splits = o.autoSplit ? detectSplits(priceSeries, divs) : [];
+  S.splitNote = splits.length
+    ? `偵測到 ${splits.length} 次分拆（${splits.map(splitLabel).join('、')}），已還原。`
+    : '';
+
+  S.lump = simulate(priceSeries, divs, splits, Object.assign({}, o, {start, end, dcaMonths:0}));
   S.m = metricsOf(S.lump, priceSeries);
-  S.dca = o.dcaMonths > 0 ? simulate(priceSeries, divs, S.splits, Object.assign({}, o, {start, end})) : null;
+  S.dca = o.dcaMonths > 0 ? simulate(priceSeries, divs, splits, Object.assign({}, o, {start, end})) : null;
   S.priceSeries = priceSeries;
   S.months = monthEnds(priceSeries, start, end);
   S.years = yearEnds(priceSeries, start, end);
 
   // 含息比不含息多賺多少：用未還原價、完全不計配息的那條當基準
   S.bareSim = S.divProxy
-    ? simulate(S.series, [], S.splits, Object.assign({}, o, {start, end, dcaMonths:0, mode:'price'}))
-    : simulate(priceSeries, divs, S.splits, Object.assign({}, o, {start, end, dcaMonths:0, mode:'price'}));
+    ? simulate(S.series, [], o.autoSplit ? detectSplits(S.series, S.divs) : [],
+               Object.assign({}, o, {start, end, dcaMonths:0, mode:'price'}))
+    : simulate(priceSeries, divs, splits, Object.assign({}, o, {start, end, dcaMonths:0, mode:'price'}));
 
   buildCharts();
   renderTables();
@@ -989,7 +1029,7 @@ function runBacktest(){
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if(reduced){ player.seek(S.months.length - 1); }
   else { player.seek(0); player.play(); }
-  setMsg(S.divNote || `${S.source} · ${S.series.length.toLocaleString('en-US')} 個交易日`, false);
+  setMsg([S.splitNote, S.divNote || `${S.source} · ${S.series.length.toLocaleString('en-US')} 個交易日`].filter(Boolean).join(' '), false);
 }
 
 /* ==========================================================================
@@ -1478,7 +1518,33 @@ function runSelfTest(){
   const feeOff = simulate(s9, [], [], Object.assign({}, base, {mode:'price'})).endValue;
   out.push(`${feeOn < feeOff ? '✓' : '✗'} 手續費讓期末變少  ${fmtNT(feeOn)} < ${fmtNT(feeOff)}`);
 
-  // 12) 日期解析
+  // 12) 分拆：價格 400 → 100（1 股變 4 股），期末不該被腰斬
+  const s12 = mkSeries(400, i => i < 200 ? 400 : 100);
+  const sp12 = detectSplits(s12, []);
+  ok('偵測到 1 次分拆', sp12.length, 1, 0);
+  ok('分拆比例 = 4', sp12.length ? sp12[0].ratio : 0, 4, 1e-9);
+  ok('分拆還原後期末不變',
+     simulate(s12, [], sp12, Object.assign({}, base, {mode:'price'})).endValue, 1e6, 1);
+  ok('不還原就會少掉四分之三',
+     simulate(s12, [], [], Object.assign({}, base, {mode:'price'})).endValue, 25e4, 1);
+
+  // 13) 反向分拆：價格 20 → 100（5 股併 1 股）
+  const s13 = mkSeries(400, i => i < 200 ? 20 : 100);
+  const sp13 = detectSplits(s13, []);
+  ok('反向分拆比例 = 1/5', sp13.length ? sp13[0].ratio : 0, 0.2, 1e-9);
+  ok('反向分拆還原後期末不變',
+     simulate(s13, [], sp13, Object.assign({}, base, {mode:'price'})).endValue, 1e6, 1);
+
+  // 14) 大額除息（-20%）不可以被誤判成分拆
+  const s14 = mkSeries(400, i => i < 200 ? 100 : 80);
+  ok('−20% 除息不算分拆', detectSplits(s14, []).length, 0, 0);
+
+  // 15) 除息日就算跌很多也跳過
+  const s15 = mkSeries(400, i => i < 200 ? 400 : 100);
+  ok('除息日不判定為分拆',
+     detectSplits(s15, [{ex: s15[200].t, cash: 300, stock: 0, pay: null}]).length, 0, 0);
+
+  // 16) 日期解析
   ok('民國年 112/01/03', dayNum(normDate('112/01/03')), dayNum('2023-01-03'), 0);
   ok('20240103', dayNum(normDate('20240103')), dayNum('2024-01-03'), 0);
 
@@ -1518,7 +1584,7 @@ function wire(){
   };
 
   // 改設定就重算（資料已在手上時不必重抓）
-  for(const id of ['#mode','#dcaMonths','#optSepTax','#optNhi','#optWhole','#optFee','#amount','#startDate','#nhiThreshold']){
+  for(const id of ['#mode','#dcaMonths','#optSepTax','#optNhi','#optWhole','#optFee','#optSplit','#amount','#startDate','#nhiThreshold']){
     $(id).addEventListener('change', () => { if(S.series.length) runBacktest(); });
   }
 
