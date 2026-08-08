@@ -234,7 +234,7 @@
     <label class="opt"><input type="checkbox" id="optNhi"> 扣二代健保 2.11%（單筆 ≥ <input id="nhiThreshold" class="num" value="20,000" style="width:70px;padding:2px 6px;font-size:12px;background:var(--card);border:1px solid var(--rule-soft);border-radius:5px"> 元）</label>
     <label class="opt"><input type="checkbox" id="optWhole"> 只買整股（不買零股）</label>
     <label class="opt"><input type="checkbox" id="optFee"> 計手續費 0.1425%（賣出另計證交稅 0.3%）</label>
-    <label class="opt"><input type="checkbox" id="optProxy"> 抓不到時用公開 CORS 代理重試</label>
+    <label class="opt"><input type="checkbox" id="optProxy"> 一開始就走公開 CORS 代理</label>
   </div>
   <div class="actions">
     <button class="btn primary" id="runBtn">開始回測</button>
@@ -310,7 +310,10 @@
 <!-- MANUAL -->
 <section class="panel manual">
   <h2>手動貼上資料（線上抓不到時用這個）</h2>
-  <p class="hint">從 Yahoo Finance 下載的 CSV 可以整份貼進來，也可以直接拖檔案進輸入框。</p>
+  <p class="hint">
+    最快的方法：<a id="dlLink" href="https://stooq.com/q/d/l/?s=2330.tw&amp;i=d" target="_blank" rel="noopener">點這裡下載歷史股價 CSV</a>（網址會跟著上面的代碼變），
+    再把下載到的檔案<b>拖進左邊的框</b>。用瀏覽器直接開檔不受 CORS 限制，所以這條路一定通。從 Yahoo Finance 下載的 CSV 也可以整份貼進來。
+  </p>
   <div class="mgrid">
     <div>
       <textarea id="priceCsv" placeholder="Date,Close&#10;2010-01-04,62.0&#10;2010-01-05,62.5&#10;…"></textarea>
@@ -483,27 +486,40 @@ function parseDivCsv(text){
 /* ==========================================================================
    線上資料源
    ========================================================================== */
-const PROXY = 'https://api.allorigins.win/raw?url=';
+/* 公開 CORS 代理：只有使用者按下重試才會用到，逐個試到通為止 */
+const PROXIES = [
+  {name:'allorigins', wrap: u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u)},
+  {name:'corsproxy',  wrap: u => 'https://corsproxy.io/?url=' + encodeURIComponent(u)},
+  {name:'codetabs',   wrap: u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u)},
+  {name:'jina',       wrap: u => 'https://r.jina.ai/' + u}
+];
 const isTW = sym => /^\d{4,6}[A-Z]?$/.test(sym) || /\.(TW|TWO)$/i.test(sym);
+/** 直接用瀏覽器開這個網址會下載一份完整歷史 CSV，不受 CORS 限制 */
+function stooqUrl(raw){
+  const s = normalizeSymbol(raw || '2330');
+  return `https://stooq.com/q/d/l/?s=${s.bare.toLowerCase()}${s.tw ? '.tw' : '.us'}&i=d`;
+}
 function normalizeSymbol(raw){
   const s = String(raw).trim().toUpperCase();
   return { sym: s, tw: isTW(s), bare: s.replace(/\.(TW|TWO)$/i,''), yahoo: isTW(s) && !/\./.test(s) ? s + '.TW' : s };
 }
-async function getText(url, useProxy){
+async function getText(url, via){
   const ctrl = new AbortController();
-  const timer = setTimeout(()=>ctrl.abort(), 8000);
+  const timer = setTimeout(()=>ctrl.abort(), 12000);
   try{
-    const res = await fetch(useProxy ? PROXY + encodeURIComponent(url) : url, {signal: ctrl.signal});
+    const res = await fetch(via ? via.wrap(url) : url, {signal: ctrl.signal});
     if(!res.ok) throw new Error('HTTP ' + res.status);
     return await res.text();
+  }catch(e){
+    throw new Error(e.name === 'AbortError' ? '逾時' : e.message);
   } finally { clearTimeout(timer); }
 }
-const getJson = async (url, useProxy) => JSON.parse(await getText(url, useProxy));
+const getJson = async (url, via) => JSON.parse(await getText(url, via));
 
 /** FinMind 日線 */
-async function fromFinMind(s, useProxy){
+async function fromFinMind(s, via){
   const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPrice&data_id=${s.bare}&start_date=1990-01-01`;
-  const j = await getJson(url, useProxy);
+  const j = await getJson(url, via);
   if(!j || !Array.isArray(j.data) || !j.data.length) throw new Error(j && j.msg ? j.msg : '沒有資料');
   const series = j.data.map(r => ({t: normDate(r.date), c: +r.close}))
                        .filter(r => r.t && r.c > 0).sort((a,b)=> a.t < b.t ? -1 : 1);
@@ -511,9 +527,9 @@ async function fromFinMind(s, useProxy){
   return {series, adj: null, source: 'FinMind'};
 }
 /** FinMind 除權息（欄位名稱容忍寫法差異） */
-async function divFromFinMind(s, useProxy){
+async function divFromFinMind(s, via){
   const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockDividend&data_id=${s.bare}&start_date=1990-01-01`;
-  const j = await getJson(url, useProxy);
+  const j = await getJson(url, via);
   if(!j || !Array.isArray(j.data) || !j.data.length) throw new Error('沒有除權息資料');
   const pick = (row, re) => {
     let sum = 0, hit = false;
@@ -537,18 +553,18 @@ async function divFromFinMind(s, useProxy){
   return out;
 }
 /** Stooq 日線 CSV */
-async function fromStooq(s, useProxy){
+async function fromStooq(s, via){
   const code = s.tw ? s.bare.toLowerCase() + '.tw' : s.bare.toLowerCase() + '.us';
-  const text = await getText(`https://stooq.com/q/d/l/?s=${code}&i=d`, useProxy);
+  const text = await getText(`https://stooq.com/q/d/l/?s=${code}&i=d`, via);
   if(!/^date/i.test(text.trim())) throw new Error('回應不是 CSV');
   const {series} = parsePriceCsv(text);
   if(!series.length) throw new Error('沒有可用的收盤價');
   return {series, adj: null, source: 'Stooq'};
 }
 /** Yahoo chart：價格＋股利＋分割一次拿到 */
-async function fromYahoo(s, useProxy){
+async function fromYahoo(s, via){
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(s.yahoo)}?range=max&interval=1d&events=div%7Csplit`;
-  const j = await getJson(url, useProxy);
+  const j = await getJson(url, via);
   const r = j && j.chart && j.chart.result && j.chart.result[0];
   if(!r) throw new Error(j && j.chart && j.chart.error ? j.chart.error.description : '沒有資料');
   const ts = r.timestamp || [], q = (r.indicators.quote && r.indicators.quote[0]) || {};
@@ -578,24 +594,24 @@ async function fromYahoo(s, useProxy){
 }
 
 /** 依序試各家資料源；每一步的成敗都記下來，好在畫面上說清楚 */
-async function loadOnline(symRaw, useProxy, log){
+async function loadOnline(symRaw, via, log){
   const s = normalizeSymbol(symRaw);
   const chain = s.tw ? [fromFinMind, fromStooq, fromYahoo] : [fromYahoo, fromStooq];
   let data = null;
   for(const fn of chain){
-    try{ data = await fn(s, useProxy); log(`價格：${data.source} ✓`); break; }
+    try{ data = await fn(s, via); log(`價格：${data.source} ✓`); break; }
     catch(e){ log(`價格：${fn.name.replace('from','')} ✗ ${e.message}`); }
   }
   if(!data) throw new Error('所有價格資料源都失敗');
   if(!data.divs || !data.divs.length){
     const divChain = s.tw ? [divFromFinMind] : [];
     for(const fn of divChain){
-      try{ data.divs = await fn(s, useProxy); log(`除權息：FinMind ✓（${data.divs.length} 筆）`); break; }
+      try{ data.divs = await fn(s, via); log(`除權息：FinMind ✓（${data.divs.length} 筆）`); break; }
       catch(e){ log(`除權息：FinMind ✗ ${e.message}`); }
     }
     if((!data.divs || !data.divs.length) && data.source !== 'Yahoo Finance'){
       try{
-        const y = await fromYahoo(s, useProxy);
+        const y = await fromYahoo(s, via);
         if(y.divs && y.divs.length){ data.divs = y.divs; data.splits = y.splits; log(`除權息：Yahoo ✓（${y.divs.length} 筆）`); }
       }catch(e){ log(`除權息：Yahoo ✗ ${e.message}`); }
     }
@@ -823,6 +839,10 @@ function setSrc(cls, text){
    ========================================================================== */
 function runBacktest(){
   if(!S.series.length){ setMsg('還沒有價格資料', true); return; }
+  if(typeof Chart === 'undefined'){
+    setMsg('Chart.js 沒有載入成功（CDN 被擋，或擴充套件攔掉了），圖表畫不出來。換個網路或關掉阻擋器再試。', true);
+    return;
+  }
   const o = readOpts();
 
   const wantStart = $('#startDate').value;
@@ -1146,17 +1166,17 @@ function renderTables(upToIdx){
 /* ==========================================================================
    載入資料
    ========================================================================== */
-async function loadAndRun(){
+async function loadAndRun(force){
   const symRaw = $('#symbol').value.trim();
   if(!symRaw){ setMsg('先輸入股票代碼', true); return; }
-  const useProxy = $('#optProxy').checked;
-  const key = 'stk:data:' + symRaw.toUpperCase() + (useProxy ? ':px' : '');
+  const viaProxy = force === 'proxy' || $('#optProxy').checked;
+  const key = 'stk:data:' + symRaw.toUpperCase();
   $('#runBtn').disabled = true;
   setSrc('warn', '載入中…');
   setMsg('');
 
   const cached = await sGet(key);
-  if(cached && cached.series && cached.series.length){
+  if(cached && cached.series && cached.series.length && force !== 'proxy'){
     Object.assign(S, cached, {symbol: symRaw});
     setSrc('ok', `${cached.source}（本機快取 ${cached.fetched}）`);
     $('#runBtn').disabled = false;
@@ -1164,21 +1184,43 @@ async function loadAndRun(){
     return;
   }
 
+  // 直連一次；使用者按了「用公開代理重試」才逐個代理試
+  const routes = viaProxy ? PROXIES : [null];
   const logs = [];
-  try{
-    const data = await loadOnline(symRaw, useProxy, m => logs.push(m));
+  let data = null;
+  for(const via of routes){
+    try{
+      data = await loadOnline(symRaw, via, m => logs.push((via ? via.name + ' → ' : '') + m));
+      break;
+    }catch(e){ logs.push(`${via ? via.name : '直連'}：全部失敗`); }
+  }
+
+  if(data){
     S.series = data.series; S.adj = data.adj; S.divs = data.divs;
     S.splits = data.splits; S.source = data.source; S.symbol = symRaw;
     await sSet(key, {series:S.series, adj:S.adj, divs:S.divs, splits:S.splits,
                      source:S.source, fetched: new Date().toISOString().slice(0,10)});
     setSrc('ok', `${data.source} · ${data.series.length.toLocaleString('en-US')} 筆`);
     runBacktest();
-  }catch(e){
+  } else {
     setSrc('err', '線上抓取失敗');
-    setMsg(`${logs.join('；')}。多半是瀏覽器 CORS 擋住了——可以勾「用公開 CORS 代理重試」，或改用下方手動貼上 CSV。`, true);
-  }finally{
-    $('#runBtn').disabled = false;
+    const why = logs.join('；');
+    const dl = stooqUrl(symRaw);
+    const hint = viaProxy
+      ? `公開代理也拿不到。最穩的方法是自己下載檔案：<a href="${dl}" target="_blank" rel="noopener">點這裡下載 ${symRaw} 的歷史股價 CSV</a>，再把檔案拖進下方左邊的框。`
+      : '瀏覽器的跨網域限制（CORS）擋住了對行情網站的直接請求——這些網站沒有開放給網頁前端呼叫。';
+    $('#msg').className = 'msg err';
+    $('#msg').innerHTML = hint
+      + (viaProxy ? '' : ' <button class="btn" id="proxyRetry" style="margin-left:8px;padding:5px 10px;font-size:12px">用公開代理重試</button>')
+      + `<details style="text-align:left;margin-top:8px"><summary style="cursor:pointer;color:var(--ink-faint)">技術細節</summary>`
+      + `<span style="font-family:var(--mono);font-size:11px;color:var(--ink-faint)">${why}</span></details>`;
+    const rb = $('#proxyRetry');
+    if(rb) rb.onclick = () => {
+      setMsg('正在透過公開代理重試…（請求會經過第三方伺服器）');
+      loadAndRun('proxy');
+    };
   }
+  $('#runBtn').disabled = false;
 }
 
 function useManual(){
@@ -1323,11 +1365,14 @@ window.runSelfTest = runSelfTest;
    接線
    ========================================================================== */
 function wire(){
-  $('#runBtn').onclick = loadAndRun;
+  $('#runBtn').onclick = () => loadAndRun();
   $('#useManualBtn').onclick = useManual;
   $('#demoBtn').onclick = demoData;
   $('#clearCacheBtn').onclick = async () => { await sClearPrefix('stk:data:'); setMsg('本機行情快取已清除，下次會重新抓。'); };
   $('#symbol').addEventListener('keydown', e => { if(e.key === 'Enter') loadAndRun(); });
+  const syncDl = () => { $('#dlLink').href = stooqUrl($('#symbol').value.trim()); };
+  $('#symbol').addEventListener('input', syncDl);
+  syncDl();
 
   $('#playBtn').onclick = () => player.toggle();
   $('#replayBtn').onclick = () => { player.pause(); player.seek(0); player.play(); };
