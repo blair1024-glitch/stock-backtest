@@ -53,8 +53,8 @@
   .panel .hint{font-size:11px;color:var(--ink-faint);margin:0 0 14px}
 
   .controls{margin-top:22px}
-  .ctrlgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px 18px;align-items:end}
-  .field{display:flex;flex-direction:column;gap:5px}
+  .ctrlgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:24px 18px;align-items:end}
+  .field{display:flex;flex-direction:column;gap:5px;position:relative}
   .field label{font-size:11.5px;color:var(--ink-soft);letter-spacing:.02em}
   .field input,.field select{
     font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:14.5px;color:var(--ink);
@@ -62,7 +62,7 @@
   }
   .field input:focus,.field select:focus{outline:none;border-color:var(--asset)}
   .field select{font-family:var(--sans)}
-  .opts{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:16px;padding-top:14px;border-top:1px dashed var(--rule-soft)}
+  .opts{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:26px;padding-top:14px;border-top:1px dashed var(--rule-soft)}
   .opt{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-soft);cursor:pointer}
   .opt input{accent-color:var(--asset);width:15px;height:15px;cursor:pointer}
   .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;align-items:center}
@@ -84,6 +84,10 @@
     padding:24px 26px;margin-top:20px;box-shadow:var(--shadow);
     display:grid;grid-template-columns:1.35fr 1fr;gap:28px;align-items:center;
   }
+  .symname{position:absolute;top:100%;left:2px;margin-top:4px;font-size:12px;font-weight:600;
+    color:var(--asset);letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .herosym{font-family:var(--mono);font-size:12px;letter-spacing:.14em;color:var(--ink-faint);
+    min-height:18px;text-transform:uppercase}
   .clockline{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
   .clock{font-family:var(--mono);font-size:40px;font-weight:600;line-height:1;letter-spacing:-.02em;color:var(--ink)}
   .clocktag{font-size:12px;color:var(--ink-soft)}
@@ -196,11 +200,13 @@
 <!-- CONTROLS -->
 <section class="panel controls">
   <h2>回測設定</h2>
-  <p class="hint">台股輸入代碼（2330、0050），美股輸入英文代號（AAPL、VOO）。抓不到資料時可改用下方「手動貼上」。</p>
+  <p class="hint">台股輸入代碼（2330、0050），美股輸入英文代號（AAPL、VOO）；直接打名稱（台積電、台灣50）也會自動對到代碼。抓不到資料時可改用下方「手動貼上」。</p>
   <div class="ctrlgrid">
     <div class="field">
       <label for="symbol">股票代碼</label>
-      <input id="symbol" value="2330" autocomplete="off" spellcheck="false">
+      <input id="symbol" value="2330" list="stockList" autocomplete="off" spellcheck="false">
+      <datalist id="stockList"></datalist>
+      <span class="symname" id="symName"></span>
     </div>
     <div class="field">
       <label for="amount">投入金額</label>
@@ -246,6 +252,7 @@
 <!-- HERO -->
 <section class="hero">
   <div>
+    <div class="herosym" id="heroSym"></div>
     <div class="clockline">
       <span class="clock num" id="clock">—</span>
       <span class="clocktag" id="clockTag">按下播放，時間會從第一天跑到今天</span>
@@ -503,6 +510,94 @@ function normalizeSymbol(raw){
   const s = String(raw).trim().toUpperCase();
   return { sym: s, tw: isTW(s), bare: s.replace(/\.(TW|TWO)$/i,''), yahoo: isTW(s) && !/\./.test(s) ? s + '.TW' : s };
 }
+
+/* ==========================================================================
+   股票名稱：內建常見標的，線上抓到正式名稱時再補進來
+   要新增就往下面這張表加一列 [代碼, 名稱]，名稱以交易所的官方簡稱為準。
+   沒收錄的代碼會留白——寧可不顯示，也不亂猜。
+   ========================================================================== */
+const STOCKS = [
+  // 台股 ETF
+  ['0050','元大台灣50'], ['0056','元大高股息'], ['006208','富邦台50'], ['00878','國泰永續高股息'],
+  ['00713','元大台灣高息低波'], ['00919','群益台灣精選高息'], ['00929','復華台灣科技優息'],
+  ['00940','元大台灣價值高息'], ['00881','國泰台灣5G+'], ['00891','中信關鍵半導體'],
+  ['00892','富邦台灣半導體'], ['00850','元大臺灣ESG永續'], ['00692','富邦公司治理'],
+  ['00646','元大S&P500'], ['00662','富邦NASDAQ'], ['00757','統一FANG+'],
+  ['00679B','元大美債20年'], ['00687B','國泰20年美債'],
+  // 台股權值與常見個股
+  ['2330','台積電'], ['2317','鴻海'], ['2454','聯發科'], ['2308','台達電'], ['2382','廣達'],
+  ['2412','中華電'], ['3045','台灣大'], ['4904','遠傳'],
+  ['2881','富邦金'], ['2882','國泰金'], ['2891','中信金'], ['2886','兆豐金'], ['2884','玉山金'],
+  ['2885','元大金'], ['2887','台新金'], ['2892','第一金'], ['2880','華南金'], ['2883','開發金'],
+  ['2890','永豐金'], ['5880','合庫金'], ['2801','彰銀'],
+  ['2303','聯電'], ['3711','日月光投控'], ['2379','瑞昱'], ['3034','聯詠'], ['2408','南亞科'],
+  ['2337','旺宏'], ['2344','華邦電'], ['3037','欣興'], ['2383','台光電'], ['8046','南電'],
+  ['6669','緯穎'], ['3661','世芯-KY'], ['5269','祥碩'], ['6488','環球晶'], ['3443','創意'],
+  ['2357','華碩'], ['4938','和碩'], ['3231','緯創'], ['2324','仁寶'], ['2356','英業達'],
+  ['2377','微星'], ['2376','技嘉'], ['2395','研華'], ['2345','智邦'], ['6285','啟碁'],
+  ['3008','大立光'], ['2474','可成'], ['2409','友達'], ['3481','群創'], ['2327','國巨'],
+  ['2492','華新科'], ['2049','上銀'], ['1590','亞德客-KY'], ['2059','川湖'], ['3665','貿聯-KY'],
+  ['1301','台塑'], ['1303','南亞'], ['1326','台化'], ['6505','台塑化'],
+  ['1101','台泥'], ['1102','亞泥'], ['2002','中鋼'], ['1402','遠東新'],
+  ['2603','長榮'], ['2609','陽明'], ['2615','萬海'], ['2610','華航'], ['2618','長榮航'],
+  ['2207','和泰車'], ['1216','統一'], ['2912','統一超'], ['2105','正新'], ['9910','豐泰'],
+  ['9904','寶成'], ['1519','華城'], ['1513','中興電'], ['2371','大同'], ['1795','美時'],
+  ['6446','藥華藥'], ['2360','致茂'], ['2439','美律'], ['6415','矽力-KY'],
+  // 美股個股
+  ['AAPL','Apple'], ['MSFT','Microsoft'], ['NVDA','NVIDIA'], ['GOOGL','Alphabet A'],
+  ['GOOG','Alphabet C'], ['AMZN','Amazon'], ['META','Meta Platforms'], ['TSLA','Tesla'],
+  ['AVGO','Broadcom'], ['BRK-B','Berkshire Hathaway B'], ['JPM','JPMorgan Chase'],
+  ['V','Visa'], ['MA','Mastercard'], ['UNH','UnitedHealth'], ['JNJ','Johnson & Johnson'],
+  ['WMT','Walmart'], ['COST','Costco'], ['HD','Home Depot'], ['PG','Procter & Gamble'],
+  ['KO','Coca-Cola'], ['PEP','PepsiCo'], ['DIS','Walt Disney'], ['NFLX','Netflix'],
+  ['AMD','AMD'], ['INTC','Intel'], ['TSM','TSMC ADR'], ['ASML','ASML'], ['ORCL','Oracle'],
+  ['CRM','Salesforce'], ['ADBE','Adobe'], ['QCOM','Qualcomm'], ['MU','Micron'],
+  ['ARM','Arm Holdings'], ['PLTR','Palantir'],
+  // 美股 ETF
+  ['SPY','SPDR S&P 500 ETF'], ['VOO','Vanguard S&P 500 ETF'], ['IVV','iShares Core S&P 500'],
+  ['QQQ','Invesco QQQ Trust'], ['VTI','Vanguard Total Stock Market'], ['VT','Vanguard Total World'],
+  ['SCHD','Schwab US Dividend Equity'], ['BND','Vanguard Total Bond Market'],
+  ['TLT','iShares 20+ Year Treasury'], ['SMH','VanEck Semiconductor'], ['SOXX','iShares Semiconductor']
+];
+const NAME_KEY = 'stk:names';
+const builtinNames = new Map(STOCKS);
+const learnedNames = new Map();                 // 線上抓到的正式名稱
+
+const codeOf = raw => normalizeSymbol(raw).bare;
+function resolveName(raw){
+  const c = codeOf(raw);
+  return learnedNames.get(c) || builtinNames.get(c) || null;
+}
+async function learnName(raw, name){
+  if(!name) return;
+  const c = codeOf(raw);
+  if(learnedNames.get(c) === name) return;
+  learnedNames.set(c, name);
+  await sSet(NAME_KEY, Object.fromEntries(learnedNames));
+}
+async function loadLearnedNames(){
+  const o = await sGet(NAME_KEY);
+  if(o) for(const k of Object.keys(o)) learnedNames.set(k, o[k]);
+}
+
+/** 打名稱找代碼：完全相符 > 開頭相符 > 包含 > 反向包含，同分取名稱較長的那個 */
+function resolveCode(text){
+  const q = String(text || '').trim();
+  if(!q || /^[0-9A-Za-z.\-]+$/.test(q)) return null;      // 看起來已經是代碼
+  let best = null, bestScore = 0;
+  const consider = (code, name) => {
+    if(!name) return;
+    let sc = 0;
+    if(name === q) sc = 1000;
+    else if(name.startsWith(q)) sc = 600 + name.length;
+    else if(name.includes(q)) sc = 400 + name.length;
+    else if(name.length >= 2 && q.includes(name)) sc = 200 + name.length;
+    if(sc > bestScore){ bestScore = sc; best = code; }
+  };
+  for(const [code, name] of builtinNames) consider(code, name);
+  for(const [code, name] of learnedNames) consider(code, name);
+  return best;
+}
 async function getText(url, via){
   const ctrl = new AbortController();
   const timer = setTimeout(()=>ctrl.abort(), 12000);
@@ -552,6 +647,14 @@ async function divFromFinMind(s, via){
   out.sort((a,b)=> a.ex < b.ex ? -1 : 1);
   return out;
 }
+/** FinMind 個股基本資料，只為了拿名稱 */
+async function nameFromFinMind(s, via){
+  const url = `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockInfo&data_id=${s.bare}`;
+  const j = await getJson(url, via);
+  const row = j && Array.isArray(j.data) ? j.data.find(r => r.stock_name) : null;
+  if(!row) throw new Error('沒有名稱');
+  return row.stock_name;
+}
 /** Stooq 日線 CSV */
 async function fromStooq(s, via){
   const code = s.tw ? s.bare.toLowerCase() + '.tw' : s.bare.toLowerCase() + '.us';
@@ -590,7 +693,9 @@ async function fromYahoo(s, via){
   }
   divs.sort((a,b)=> a.ex < b.ex ? -1 : 1);
   splits.sort((a,b)=> a.d < b.d ? -1 : 1);
-  return {series, adj: adj.length === series.length ? adj : null, divs, splits, source: 'Yahoo Finance'};
+  const meta = r.meta || {};
+  return {series, adj: adj.length === series.length ? adj : null, divs, splits,
+          name: meta.shortName || meta.longName || null, source: 'Yahoo Finance'};
 }
 
 /** 依序試各家資料源；每一步的成敗都記下來，好在畫面上說清楚 */
@@ -618,6 +723,9 @@ async function loadOnline(symRaw, via, log){
   } else log(`除權息：${data.source} ✓（${data.divs.length} 筆）`);
   data.divs = data.divs || [];
   data.splits = data.splits || [];
+  if(!data.name && !resolveName(s.bare) && s.tw){
+    try{ data.name = await nameFromFinMind(s, via); }catch(e){}   // 拿不到名稱不影響回測
+  }
   return data;
 }
 
@@ -1166,6 +1274,23 @@ function renderTables(upToIdx){
 /* ==========================================================================
    載入資料
    ========================================================================== */
+/** 名稱、下載連結、分頁標題都跟著輸入框走 */
+function syncSymbol(){
+  const raw = $('#symbol').value.trim();
+  const name = resolveName(raw);
+  $('#symName').textContent = name || '';
+  $('#dlLink').href = stooqUrl(raw);
+  const label = raw ? (name ? `${codeOf(raw)} ${name}` : codeOf(raw)) : '';
+  $('#heroSym').textContent = label;
+  document.title = (label ? label + ' · ' : '') + '個股回測 · 投入 100 萬抱到現在';
+}
+/** 打中文名稱的話，離開輸入框時換成代碼，免得拿名稱去打 API */
+function commitSymbol(){
+  const code = resolveCode($('#symbol').value);
+  if(code) $('#symbol').value = code;
+  syncSymbol();
+}
+
 async function loadAndRun(force){
   const symRaw = $('#symbol').value.trim();
   if(!symRaw){ setMsg('先輸入股票代碼', true); return; }
@@ -1178,6 +1303,8 @@ async function loadAndRun(force){
   const cached = await sGet(key);
   if(cached && cached.series && cached.series.length && force !== 'proxy'){
     Object.assign(S, cached, {symbol: symRaw});
+    await learnName(symRaw, cached.name);
+    syncSymbol();
     setSrc('ok', `${cached.source}（本機快取 ${cached.fetched}）`);
     $('#runBtn').disabled = false;
     runBacktest();
@@ -1198,8 +1325,10 @@ async function loadAndRun(force){
   if(data){
     S.series = data.series; S.adj = data.adj; S.divs = data.divs;
     S.splits = data.splits; S.source = data.source; S.symbol = symRaw;
-    await sSet(key, {series:S.series, adj:S.adj, divs:S.divs, splits:S.splits,
+    await learnName(symRaw, data.name);
+    await sSet(key, {series:S.series, adj:S.adj, divs:S.divs, splits:S.splits, name:data.name || null,
                      source:S.source, fetched: new Date().toISOString().slice(0,10)});
+    syncSymbol();
     setSrc('ok', `${data.source} · ${data.series.length.toLocaleString('en-US')} 筆`);
     runBacktest();
   } else {
@@ -1269,6 +1398,7 @@ function demoData(){
   $('#priceCsv').value = 'Date,Close\n' + px.join('\n');
   $('#divCsv').value = '除息日,現金股利,股票股利,發放日\n' + dv.join('\n');
   $('#symbol').value = 'DEMO';
+  syncSymbol();
   setMsg('已載入合成示範資料（假價格，只為了看畫面與驗算式）。按「用貼上的資料回測」。');
 }
 
@@ -1369,10 +1499,14 @@ function wire(){
   $('#useManualBtn').onclick = useManual;
   $('#demoBtn').onclick = demoData;
   $('#clearCacheBtn').onclick = async () => { await sClearPrefix('stk:data:'); setMsg('本機行情快取已清除，下次會重新抓。'); };
-  $('#symbol').addEventListener('keydown', e => { if(e.key === 'Enter') loadAndRun(); });
-  const syncDl = () => { $('#dlLink').href = stooqUrl($('#symbol').value.trim()); };
-  $('#symbol').addEventListener('input', syncDl);
-  syncDl();
+  $('#symbol').addEventListener('keydown', e => { if(e.key === 'Enter'){ commitSymbol(); loadAndRun(); } });
+  $('#symbol').addEventListener('input', syncSymbol);
+  $('#symbol').addEventListener('change', commitSymbol);
+  $('#symbol').addEventListener('blur', commitSymbol);
+  $('#stockList').innerHTML = STOCKS
+    .map(([code, name]) => `<option value="${code}" label="${name}"></option>`).join('');
+  loadLearnedNames().then(syncSymbol);
+  syncSymbol();
 
   $('#playBtn').onclick = () => player.toggle();
   $('#replayBtn').onclick = () => { player.pause(); player.seek(0); player.play(); };
